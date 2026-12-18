@@ -1,0 +1,481 @@
+// Supermarché — schéma Prisma (PostgreSQL), multi-succursales dès la V1
+// Règle : tout ce qui est opérationnel (stock, vente, caisse, achat, dépense) porte un branchId.
+// Le catalogue (produits, catégories, fournisseurs, clients) est global, avec prix/seuils par succursale.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ───────────── Succursales, utilisateurs, droits ─────────────
+
+model Branch {
+  id        Int      @id @default(autoincrement())
+  code      String   @unique @db.VarChar(20)
+  name      String   @db.VarChar(120)
+  address   String?  @db.VarChar(255)
+  phone     String?  @db.VarChar(40)
+  isActive  Boolean  @default(true)
+  createdAt DateTime @default(now())
+
+  users          UserBranch[]
+  branchProducts BranchProduct[]
+  stockLevels    StockLevel[]
+  stockMovements StockMovement[]
+  purchases      Purchase[]
+  sales          Sale[]
+  cashSessions   CashSession[]
+  expenses       Expense[]
+  transfersOut   StockTransfer[] @relation("TransferFrom")
+  transfersIn    StockTransfer[] @relation("TransferTo")
+}
+
+model Role {
+  id          Int              @id @default(autoincrement())
+  name        String           @unique @db.VarChar(50) // ADMIN, MANAGER, CASHIER, STOCK_KEEPER, ACCOUNTANT
+  permissions RolePermission[]
+  users       User[]
+}
+
+model Permission {
+  id    Int              @id @default(autoincrement())
+  code  String           @unique @db.VarChar(80) // ex: sale.refund, stock.adjust, price.update
+  roles RolePermission[]
+}
+
+model RolePermission {
+  roleId       Int
+  permissionId Int
+  role         Role       @relation(fields: [roleId], references: [id], onDelete: Cascade)
+  permission   Permission @relation(fields: [permissionId], references: [id], onDelete: Cascade)
+
+  @@id([roleId, permissionId])
+}
+
+model User {
+  id           Int      @id @default(autoincrement())
+  username     String   @unique @db.VarChar(60)
+  fullName     String   @db.VarChar(120)
+  email        String?  @unique @db.VarChar(160)
+  passwordHash String   @db.VarChar(255)
+  roleId       Int
+  isActive     Boolean  @default(true)
+  allBranches  Boolean  @default(false) // vrai pour admin : accès à toutes les succursales
+  lastLoginAt  DateTime?
+  createdAt    DateTime @default(now())
+
+  role     Role         @relation(fields: [roleId], references: [id])
+  branches UserBranch[]
+
+  sales          Sale[]
+  cashSessions   CashSession[]
+  stockMovements StockMovement[]
+  purchases      Purchase[]
+  expenses       Expense[]
+  returns        Return[]
+  auditLogs      AuditLog[]
+  transfers      StockTransfer[]
+}
+
+model UserBranch {
+  userId   Int
+  branchId Int
+  user     User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  branch   Branch @relation(fields: [branchId], references: [id], onDelete: Cascade)
+
+  @@id([userId, branchId])
+}
+
+// ───────────── Catalogue ─────────────
+
+model Category {
+  id       Int       @id @default(autoincrement())
+  name     String    @unique @db.VarChar(100)
+  parentId Int?
+  parent   Category? @relation("CategoryTree", fields: [parentId], references: [id])
+  children Category[] @relation("CategoryTree")
+  products Product[]
+}
+
+model Product {
+  id            Int      @id @default(autoincrement())
+  sku           String   @unique @db.VarChar(40)
+  barcode       String?  @unique @db.VarChar(64)
+  name          String   @db.VarChar(160)
+  description   String?  @db.Text
+  categoryId    Int
+  unit          String   @default("unité") @db.VarChar(20)
+  imageUrl      String?  @db.VarChar(255)
+  purchasePrice Decimal  @default(0) @db.Decimal(14, 2) // coût par défaut
+  salePrice     Decimal  @db.Decimal(14, 2)              // prix par défaut
+  taxRate       Decimal  @default(0) @db.Decimal(5, 2)
+  tracksExpiry  Boolean  @default(false)
+  isActive      Boolean  @default(true)
+  isBlocked     Boolean  @default(false)
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  category       Category        @relation(fields: [categoryId], references: [id])
+  branchProducts BranchProduct[]
+  batches        Batch[]
+  stockLevels    StockLevel[]
+  stockMovements StockMovement[]
+  purchaseItems  PurchaseItem[]
+  saleItems      SaleItem[]
+  transferItems  StockTransferItem[]
+
+  @@index([name])
+  @@index([categoryId])
+}
+
+// Surcharge par succursale : prix local, seuil d'alerte
+model BranchProduct {
+  branchId     Int
+  productId    Int
+  salePrice    Decimal? @db.Decimal(14, 2) // null = prix global du produit
+  minStock     Decimal  @default(0) @db.Decimal(14, 3)
+  isAvailable  Boolean  @default(true)
+
+  branch  Branch  @relation(fields: [branchId], references: [id], onDelete: Cascade)
+  product Product @relation(fields: [productId], references: [id], onDelete: Cascade)
+
+  @@id([branchId, productId])
+}
+
+model Batch {
+  id         Int       @id @default(autoincrement())
+  productId  Int
+  lotNumber  String    @db.VarChar(60)
+  expiryDate DateTime? @db.Date
+  createdAt  DateTime  @default(now())
+
+  product        Product         @relation(fields: [productId], references: [id])
+  stockMovements StockMovement[]
+  saleItems      SaleItem[]
+
+  @@unique([productId, lotNumber])
+  @@index([expiryDate])
+}
+
+// ───────────── Stock ─────────────
+
+enum StockMovementType {
+  PURCHASE_RECEIPT
+  SALE
+  RETURN_IN
+  ADJUSTMENT
+  TRANSFER_OUT
+  TRANSFER_IN
+  INVENTORY
+  EXPIRED_WRITE_OFF
+}
+
+// Source de vérité : toute variation de stock passe par ici (quantity signée : + entrée, − sortie)
+model StockMovement {
+  id        BigInt            @id @default(autoincrement())
+  branchId  Int
+  productId Int
+  batchId   Int?
+  type      StockMovementType
+  quantity  Decimal           @db.Decimal(14, 3)
+  reason    String?           @db.VarChar(255) // obligatoire pour ADJUSTMENT
+  refType   String?           @db.VarChar(30)  // Sale, Purchase, Return, StockTransfer
+  refId     Int?
+  userId    Int
+  createdAt DateTime          @default(now())
+
+  branch  Branch  @relation(fields: [branchId], references: [id])
+  product Product @relation(fields: [productId], references: [id])
+  batch   Batch?  @relation(fields: [batchId], references: [id])
+  user    User    @relation(fields: [userId], references: [id])
+
+  @@index([branchId, productId, createdAt])
+  @@index([refType, refId])
+}
+
+// Cache de lecture rapide, mis à jour dans la même transaction que StockMovement
+model StockLevel {
+  id        Int     @id @default(autoincrement())
+  branchId  Int
+  productId Int
+  batchId   Int     @default(0) // 0 = produit sans lot (évite NULL dans l'unique MySQL)
+  quantity  Decimal @default(0) @db.Decimal(14, 3)
+
+  branch  Branch  @relation(fields: [branchId], references: [id])
+  product Product @relation(fields: [productId], references: [id])
+
+  @@unique([branchId, productId, batchId])
+}
+
+enum TransferStatus {
+  DRAFT
+  IN_TRANSIT
+  RECEIVED
+  CANCELLED
+}
+
+model StockTransfer {
+  id           Int            @id @default(autoincrement())
+  reference    String         @unique @db.VarChar(30)
+  fromBranchId Int
+  toBranchId   Int
+  status       TransferStatus @default(DRAFT)
+  createdById  Int
+  createdAt    DateTime       @default(now())
+  receivedAt   DateTime?
+
+  fromBranch Branch @relation("TransferFrom", fields: [fromBranchId], references: [id])
+  toBranch   Branch @relation("TransferTo", fields: [toBranchId], references: [id])
+  createdBy  User   @relation(fields: [createdById], references: [id])
+  items      StockTransferItem[]
+}
+
+model StockTransferItem {
+  id         Int     @id @default(autoincrement())
+  transferId Int
+  productId  Int
+  batchId    Int?
+  quantity   Decimal @db.Decimal(14, 3)
+
+  transfer StockTransfer @relation(fields: [transferId], references: [id], onDelete: Cascade)
+  product  Product       @relation(fields: [productId], references: [id])
+}
+
+// ───────────── Fournisseurs et achats ─────────────
+
+model Supplier {
+  id           Int      @id @default(autoincrement())
+  name         String   @db.VarChar(140)
+  contactName  String?  @db.VarChar(120)
+  phone        String?  @db.VarChar(40)
+  email        String?  @db.VarChar(160)
+  address      String?  @db.VarChar(255)
+  paymentTerms String?  @db.VarChar(255)
+  isActive     Boolean  @default(true)
+  createdAt    DateTime @default(now())
+
+  purchases Purchase[]
+}
+
+enum PurchaseStatus {
+  DRAFT
+  ORDERED
+  PARTIALLY_RECEIVED
+  RECEIVED
+  CANCELLED
+}
+
+model Purchase {
+  id          Int            @id @default(autoincrement())
+  reference   String         @unique @db.VarChar(30)
+  branchId    Int
+  supplierId  Int
+  status      PurchaseStatus @default(DRAFT)
+  totalAmount Decimal        @default(0) @db.Decimal(14, 2)
+  paidAmount  Decimal        @default(0) @db.Decimal(14, 2)
+  invoiceRef  String?        @db.VarChar(60)
+  createdById Int
+  orderedAt   DateTime?
+  createdAt   DateTime       @default(now())
+
+  branch    Branch         @relation(fields: [branchId], references: [id])
+  supplier  Supplier       @relation(fields: [supplierId], references: [id])
+  createdBy User           @relation(fields: [createdById], references: [id])
+  items     PurchaseItem[]
+
+  @@index([branchId, status])
+}
+
+model PurchaseItem {
+  id          Int      @id @default(autoincrement())
+  purchaseId  Int
+  productId   Int
+  orderedQty  Decimal  @db.Decimal(14, 3)
+  receivedQty Decimal  @default(0) @db.Decimal(14, 3)
+  unitCost    Decimal  @db.Decimal(14, 2)
+  lotNumber   String?  @db.VarChar(60)
+  expiryDate  DateTime? @db.Date
+
+  purchase Purchase @relation(fields: [purchaseId], references: [id], onDelete: Cascade)
+  product  Product  @relation(fields: [productId], references: [id])
+}
+
+// ───────────── Clients ─────────────
+
+model Customer {
+  id            Int      @id @default(autoincrement())
+  fullName      String   @db.VarChar(140)
+  phone         String?  @unique @db.VarChar(40)
+  email         String?  @db.VarChar(160)
+  loyaltyPoints Int      @default(0)
+  createdAt     DateTime @default(now())
+
+  sales Sale[]
+}
+
+// ───────────── Caisse, ventes, paiements ─────────────
+
+enum CashSessionStatus {
+  OPEN
+  CLOSED
+}
+
+model CashSession {
+  id             Int               @id @default(autoincrement())
+  branchId       Int
+  cashierId      Int
+  registerCode   String            @db.VarChar(20) // numéro de caisse
+  status         CashSessionStatus @default(OPEN)
+  openingAmount  Decimal           @db.Decimal(14, 2)
+  expectedAmount Decimal?          @db.Decimal(14, 2)
+  countedAmount  Decimal?          @db.Decimal(14, 2)
+  difference     Decimal?          @db.Decimal(14, 2) // écart de caisse
+  openedAt       DateTime          @default(now())
+  closedAt       DateTime?
+
+  branch  Branch @relation(fields: [branchId], references: [id])
+  cashier User   @relation(fields: [cashierId], references: [id])
+  sales   Sale[]
+
+  @@index([branchId, status])
+}
+
+enum SaleStatus {
+  COMPLETED
+  CANCELLED
+  PARTIALLY_RETURNED
+  RETURNED
+}
+
+model Sale {
+  id             Int        @id @default(autoincrement())
+  reference      String     @unique @db.VarChar(30) // ex: SUC01-20261211-000123
+  branchId       Int
+  cashSessionId  Int
+  cashierId      Int
+  customerId     Int?
+  status         SaleStatus @default(COMPLETED)
+  subtotal       Decimal    @db.Decimal(14, 2)
+  discountTotal  Decimal    @default(0) @db.Decimal(14, 2)
+  taxTotal       Decimal    @default(0) @db.Decimal(14, 2)
+  total          Decimal    @db.Decimal(14, 2)
+  currency       String     @default("CDF") @db.VarChar(3)
+  createdAt      DateTime   @default(now())
+
+  branch      Branch      @relation(fields: [branchId], references: [id])
+  cashSession CashSession @relation(fields: [cashSessionId], references: [id])
+  cashier     User        @relation(fields: [cashierId], references: [id])
+  customer    Customer?   @relation(fields: [customerId], references: [id])
+  items       SaleItem[]
+  payments    Payment[]
+  returns     Return[]
+
+  @@index([branchId, createdAt])
+  @@index([cashierId, createdAt])
+}
+
+model SaleItem {
+  id         Int      @id @default(autoincrement())
+  saleId     Int
+  productId  Int
+  batchId    Int?
+  quantity   Decimal  @db.Decimal(14, 3)
+  unitPrice  Decimal  @db.Decimal(14, 2)
+  unitCost   Decimal  @db.Decimal(14, 2) // coût au moment de la vente, pour la marge
+  discount   Decimal  @default(0) @db.Decimal(14, 2)
+  lineTotal  Decimal  @db.Decimal(14, 2)
+
+  sale    Sale    @relation(fields: [saleId], references: [id], onDelete: Cascade)
+  product Product @relation(fields: [productId], references: [id])
+  batch   Batch?  @relation(fields: [batchId], references: [id])
+  returnItems ReturnItem[]
+
+  @@index([productId])
+}
+
+enum PaymentMethod {
+  CASH
+  MOBILE_MONEY
+  CARD
+}
+
+model Payment {
+  id        Int           @id @default(autoincrement())
+  reference String        @unique @db.VarChar(30)
+  saleId    Int
+  method    PaymentMethod
+  amount    Decimal       @db.Decimal(14, 2)
+  tendered  Decimal?      @db.Decimal(14, 2) // espèces reçues
+  change    Decimal?      @db.Decimal(14, 2) // monnaie rendue
+  externalRef String?     @db.VarChar(80)    // réf. opérateur Mobile Money / terminal
+  createdAt DateTime      @default(now())
+
+  sale Sale @relation(fields: [saleId], references: [id])
+
+  @@index([saleId])
+}
+
+model Return {
+  id           Int      @id @default(autoincrement())
+  reference    String   @unique @db.VarChar(30)
+  saleId       Int
+  branchId     Int
+  reason       String   @db.VarChar(255)
+  refundAmount Decimal  @db.Decimal(14, 2)
+  approvedById Int
+  createdAt    DateTime @default(now())
+
+  sale       Sale         @relation(fields: [saleId], references: [id])
+  approvedBy User         @relation(fields: [approvedById], references: [id])
+  items      ReturnItem[]
+}
+
+model ReturnItem {
+  id         Int     @id @default(autoincrement())
+  returnId   Int
+  saleItemId Int
+  quantity   Decimal @db.Decimal(14, 3)
+  restock    Boolean @default(true) // remis en stock ou perte
+
+  return   Return   @relation(fields: [returnId], references: [id], onDelete: Cascade)
+  saleItem SaleItem @relation(fields: [saleItemId], references: [id])
+}
+
+// ───────────── Finances et audit ─────────────
+
+model Expense {
+  id          Int      @id @default(autoincrement())
+  branchId    Int
+  category    String   @db.VarChar(80)
+  description String?  @db.VarChar(255)
+  amount      Decimal  @db.Decimal(14, 2)
+  method      PaymentMethod @default(CASH)
+  createdById Int
+  incurredAt  DateTime @default(now())
+
+  branch    Branch @relation(fields: [branchId], references: [id])
+  createdBy User   @relation(fields: [createdById], references: [id])
+
+  @@index([branchId, incurredAt])
+}
+
+model AuditLog {
+  id        BigInt   @id @default(autoincrement())
+  userId    Int?
+  branchId  Int?
+  action    String   @db.VarChar(80) // SALE_CANCEL, REFUND, PRICE_CHANGE, STOCK_ADJUST, LOGIN...
+  entity    String   @db.VarChar(40)
+  entityId  String?  @db.VarChar(40)
+  details   Json?
+  ip        String?  @db.VarChar(45)
+  createdAt DateTime @default(now())
+
+  user User? @relation(fields: [userId], references: [id])
+
+  @@index([action, createdAt])
+  @@index([entity, entityId])
+}

@@ -1,0 +1,32 @@
+<!doctype html><html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Supermarché — Caisse</title>
+<style>:root{--bg:#f1f5f9;--card:#fff;--ink:#0f172a;--mut:#64748b;--line:#e2e8f0;--pri:#16a34a;--pri2:#15803d;--side:#0f172a;--soft:#f0fdf4;--alt:#e2e8f0;--alt2:#cbd5e1;--altink:#0f172a;--hover:#f8fafc;--line2:#f1f5f9;--lowbg:#fef2f2;--msgbg:#ecfdf5;--msgline:#bbf7d0;--field:#fff;color-scheme:light}
+[data-theme=dark]{--bg:#0b1220;--card:#111a2e;--ink:#e5e7eb;--mut:#94a3b8;--line:#22304a;--soft:#12261c;--alt:#1e2a44;--alt2:#2a3a5c;--altink:#e5e7eb;--hover:#16213a;--line2:#1a2540;--lowbg:#3b1219;--msgbg:#0f2a1c;--msgline:#14532d;--field:#0f172a;color-scheme:dark}
+*{box-sizing:border-box}body{margin:0;font-family:Inter,system-ui,-apple-system,"Segoe UI",sans-serif;background:var(--bg);color:var(--ink);font-size:15px}
+.app{display:grid;grid-template-columns:240px 1fr;min-height:100vh}
+.side{background:var(--side);color:#e2e8f0;padding:18px 14px;display:flex;flex-direction:column;gap:14px;position:sticky;top:0;height:100vh}
+.brand{font-size:20px;font-weight:700;color:#fff}.side select{background:#1e293b;color:#fff;border:1px solid #334155}
+.side nav{display:flex;flex-direction:column;gap:4px;flex:1}
+.side nav button{background:transparent;color:#cbd5e1;text-align:left;padding:11px 12px;border-radius:10px;font-weight:500}
+.side nav button:hover{background:#1e293b}.side nav button.on{background:var(--pri);color:#fff}
+.who{display:flex;flex-direction:column;gap:2px;border-top:1px solid #1e293b;padding-top:12px}.who span{color:#94a3b8;font-size:12px}.who button{margin-top:8px;background:#1e293b}
+.content{padding:24px 28px;min-width:0}.content h1{margin:0 0 18px;font-size:24px}
+main{display:grid;grid-template-columns:1fr 400px;gap:18px}
+@media(max-width:900px){.app{grid-template-columns:1fr}.side{position:static;height:auto}main{grid-template-columns:1fr}}
+.card{background:var(--card);border-radius:16px;padding:18px;border:1px solid var(--line);box-shadow:0 1px 2px #0f172a0f,0 4px 14px #0f172a08}.card h3{margin:0 0 12px;font-size:16px}
+input,select,button{font:inherit;padding:10px 12px;border-radius:10px;border:1px solid var(--line);background:var(--field);color:var(--ink)}
+input:focus,select:focus{outline:2px solid #86efac;border-color:var(--pri)}
+button{background:var(--pri);color:#fff;border:0;cursor:pointer;font-weight:600;transition:.15s}button:hover{background:var(--pri2)}button:disabled{opacity:.45;cursor:not-allowed}
+button.alt{background:var(--alt);color:var(--altink)}button.alt:hover{background:var(--alt2)}
+table{width:100%;border-collapse:collapse}th{font-size:12px;text-transform:uppercase;letter-spacing:.04em;color:var(--mut);text-align:left;padding:8px;border-bottom:1px solid var(--line)}
+td{padding:10px 8px;border-bottom:1px solid var(--line2)}tbody tr:hover{background:var(--hover)}.low{background:var(--lowbg)}
+.row{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:8px 0;border-bottom:1px solid var(--line2);flex-wrap:wrap}
+.total{font-size:34px;font-weight:800;margin:14px 0;color:var(--pri)}
+.msg{margin-top:12px;padding:10px 12px;background:var(--msgbg);border:1px solid var(--msgline);border-radius:10px}
+.kpi{display:inline-block;min-width:170px;margin:0 12px 12px 0;padding:14px 16px;border-radius:14px;background:var(--soft);color:var(--mut);font-size:13px}.kpi b{display:block;font-size:28px;color:var(--ink);margin-top:4px}
+.tiles{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px;margin-top:14px}
+.tile{display:flex;flex-direction:column;gap:6px;align-items:flex-start;text-align:left;background:var(--card);color:var(--ink);border:1px solid var(--line);padding:14px;border-radius:14px;min-height:98px}
+.tile:hover{border-color:var(--pri);background:var(--soft)}.tile b{font-size:15px}.tile span{color:var(--pri);font-weight:700;font-size:17px}.tile small{color:var(--mut);margin-top:auto}.tile.out{opacity:.45}
+.chips{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}.chip{background:var(--alt);color:var(--altink);padding:7px 14px;border-radius:999px;font-weight:500}.chip.on{background:var(--pri);color:#fff}
+.tiles{max-height:calc(100vh - 290px);overflow:auto;padding-right:4px}
+.login{max-width:360px;margin:12vh auto;display:grid;gap:12px}</style></head>
+<body><div id="root"></div><script type="module" src="/src/main.tsx"></script></body></html>
